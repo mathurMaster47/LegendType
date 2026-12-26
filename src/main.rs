@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::mpsc::{channel, Receiver};
 
-const VERSION: &str = "1.0.2";
+const VERSION: &str = "1.0.3";
 
 // ---------- colours / themes ----------
 #[derive(Clone, PartialEq)]
@@ -31,14 +31,26 @@ fn theme_palette(name: &str) -> Palette {
         "Dracula" => Palette { bg: hex("282a36"), fg: hex("f8f8f2"), gutter_bg: hex("21222c"), gutter_fg: hex("6272a4"), cursor: hex("f8f8f2"), select_bg: hex("44475a"), keyword: hex("ff79c6"), string: hex("f1fa8c"), comment: hex("6272a4"), number: hex("bd93f9"), function: hex("50fa7b"), tag: hex("ff79c6"), attr: hex("50fa7b"), accent: hex("bd93f9"), panel_bg: hex("21222c"), panel_fg: hex("f8f8f2") },
         "Solarized Dark" => Palette { bg: hex("002b36"), fg: hex("93a1a1"), gutter_bg: hex("073642"), gutter_fg: hex("586e75"), cursor: hex("93a1a1"), select_bg: hex("073642"), keyword: hex("859900"), string: hex("2aa198"), comment: hex("586e75"), number: hex("d33682"), function: hex("268bd2"), tag: hex("268bd2"), attr: hex("2aa198"), accent: hex("b58900"), panel_bg: hex("073642"), panel_fg: hex("93a1a1") },
         "Legend Light" => Palette { bg: hex("ffffff"), fg: hex("1a1a2e"), gutter_bg: hex("f0f0f5"), gutter_fg: hex("8a8aa3"), cursor: hex("1a1a2e"), select_bg: hex("b3d7ff"), keyword: hex("d73a49"), string: hex("22863a"), comment: hex("6a737d"), number: hex("e36209"), function: hex("6f42c1"), tag: hex("22863a"), attr: hex("6f42c1"), accent: hex("b58900"), panel_bg: hex("f0f0f5"), panel_fg: hex("1a1a2e") },
-        _ => Palette { bg: hex("0d1117"), fg: hex("e6edf3"), gutter_bg: hex("11161f"), gutter_fg: hex("5c6a82"), cursor: hex("ffd60a"), select_bg: hex("264f78"), keyword: hex("ff7edb"), string: hex("a6e22e"), comment: hex("6272a4"), number: hex("ffb86c"), function: hex("4dd0e1"), tag: hex("ff79c6"), attr: hex("8be9fd"), accent: hex("ffd60a"), panel_bg: hex("151b29"), panel_fg: hex("d6deeb") },
+        _ => Palette { bg: hex("0a0d13"), fg: hex("eef2f8"), gutter_bg: hex("0e1219"), gutter_fg: hex("66738c"), cursor: hex("ffd60a"), select_bg: hex("2b4a73"), keyword: hex("ff5fd2"), string: hex("b6f09c"), comment: hex("6b7a99"), number: hex("ffb86c"), function: hex("38e1ff"), tag: hex("ff5fd2"), attr: hex("8be9fd"), accent: hex("ffd60a"), panel_bg: hex("151b2c"), panel_fg: hex("dde5f2") },
     }
 }
 const THEME_NAMES: [&str; 6] = ["Legend Dark", "Midnight", "Matrix", "Dracula", "Solarized Dark", "Legend Light"];
 
-// ---------- modern layered look ----------
-// Floating cards on a darker base: depth from colour layers, subtle
-// borders, gaps and rounded corners only. No shadows, no glass/blur.
+// ---------- UI styles: modern layered / liquid glass ----------
+// Modern (default): floating cards on a darker base, depth from colour
+// layers, subtle borders, gaps, rounded corners, no shadows.
+// Liquid glass: translucent frosted cards over a soft colour backdrop
+// (egui has no real backdrop blur, so blurred colour blobs behind the
+// translucent panels give the frosted look), glossy bright edges,
+// bigger rounding, soft shadow under floating windows.
+const UI_STYLES: [(&str, &str); 2] = [("modern", "Modern layered"), ("glass", "Liquid glass")];
+fn is_glass(style: &str) -> bool { style == "glass" }
+fn ui_style_label(style: &str) -> &'static str {
+    if is_glass(style) { "Liquid glass" } else { "Modern layered" }
+}
+fn alpha(c: Color32, a: u8) -> Color32 {
+    Color32::from_rgba_unmultiplied(c.r(), c.g(), c.b(), a)
+}
 fn mix(a: Color32, b: Color32, t: f32) -> Color32 {
     let l = |x: u8, y: u8| (x as f32 + (y as f32 - x as f32) * t).round() as u8;
     Color32::from_rgb(l(a.r(), b.r()), l(a.g(), b.g()), l(a.b(), b.b()))
@@ -52,35 +64,112 @@ impl Palette {
     fn border(&self) -> Color32 { mix(self.panel_bg, self.panel_fg, 0.20) }
 }
 /// Outer panel frame: base colour + gap so cards float with space around.
-fn gap_frame(pal: &Palette) -> egui::Frame {
-    egui::Frame::none().fill(pal.base()).inner_margin(6.0)
+/// In glass mode it is transparent so the colour backdrop shows through.
+fn gap_frame(pal: &Palette, _glass: bool) -> egui::Frame {
+    let _ = pal;
+    egui::Frame::none().fill(Color32::TRANSPARENT).inner_margin(7.0)
 }
-/// A floating card: layered fill, rounded corners, subtle border, no shadow.
-fn card_frame(pal: &Palette, fill: Color32) -> egui::Frame {
-    egui::Frame::none().fill(fill).rounding(12.0)
-        .stroke(egui::Stroke::new(1.0_f32, pal.border()))
-        .inner_margin(10.0)
+/// A floating card. Modern: opaque layered fill, subtle border, no shadow.
+/// Glass: translucent frosted fill (editor card a touch more opaque so
+/// code stays readable), glossy bright edge, bigger rounding.
+fn card_frame(pal: &Palette, fill: Color32, glass: bool) -> egui::Frame {
+    if glass {
+        let a = if fill == pal.bg { 212 } else { 168 };
+        let frosted = alpha(mix(fill, Color32::WHITE, 0.07), a);
+        let edge = alpha(mix(pal.border(), Color32::WHITE, 0.55), 170);
+        egui::Frame::none().fill(frosted).rounding(18.0)
+            .stroke(egui::Stroke::new(1.0_f32, edge))
+            .inner_margin(10.0)
+    } else {
+        egui::Frame::none().fill(fill).rounding(16.0)
+            .stroke(egui::Stroke::new(1.0_f32, mix(pal.border(), pal.accent, 0.22)))
+            .inner_margin(12.0)
+    }
 }
-fn apply_modern_style(ctx: &egui::Context, pal: &Palette) {
+/// Glass backdrop: vertical gradient plus soft colour blobs. The blobs
+/// sit behind the translucent cards, which is what reads as frosted
+/// blur. Painted on the background layer every frame in glass mode.
+fn paint_backdrop(ctx: &egui::Context, pal: &Palette, glass: bool) {
+    let rect = ctx.screen_rect();
+    let painter = ctx.layer_painter(egui::LayerId::background());
+    let (ta, ba) = if glass { (0.16, 0.13) } else { (0.07, 0.05) };
+    let top = mix(pal.base(), pal.accent, ta);
+    let bottom = mix(pal.base(), pal.keyword, ba);
+    let mut mesh = egui::Mesh::default();
+    mesh.colored_vertex(rect.left_top(), top);
+    mesh.colored_vertex(rect.right_top(), mix(top, pal.function, 0.25));
+    mesh.colored_vertex(rect.right_bottom(), bottom);
+    mesh.colored_vertex(rect.left_bottom(), mix(bottom, pal.accent, 0.20));
+    mesh.add_triangle(0, 1, 2);
+    mesh.add_triangle(0, 2, 3);
+    painter.add(egui::Shape::mesh(mesh));
+    // soft blobs: concentric translucent circles, faintest outside
+    let blobs = [
+        (egui::pos2(rect.left() + rect.width() * 0.12, rect.top() + rect.height() * 0.10), pal.accent),
+        (egui::pos2(rect.right() - rect.width() * 0.10, rect.top() + rect.height() * 0.28), pal.function),
+        (egui::pos2(rect.left() + rect.width() * 0.55, rect.bottom() - rect.height() * 0.08), pal.keyword),
+        (egui::pos2(rect.right() - rect.width() * 0.35, rect.bottom() - rect.height() * 0.35), pal.string),
+    ];
+    let r_max = rect.width().max(rect.height()) * 0.42;
+    for (centre, colour) in blobs {
+        for i in (1..=10).rev() {
+            let t = i as f32 / 10.0;
+            painter.circle_filled(centre, r_max * t, alpha(colour, if glass { 7 } else { 3 }));
+        }
+    }
+    if !glass { return; }
+    // glossy sheen sweeping down from the top edge
+    let sheen = egui::Rect::from_min_max(rect.left_top(),
+        egui::pos2(rect.right(), rect.top() + rect.height() * 0.22));
+    let mut mesh = egui::Mesh::default();
+    mesh.colored_vertex(sheen.left_top(), alpha(Color32::WHITE, 26));
+    mesh.colored_vertex(sheen.right_top(), alpha(Color32::WHITE, 10));
+    mesh.colored_vertex(sheen.right_bottom(), alpha(Color32::WHITE, 0));
+    mesh.colored_vertex(sheen.left_bottom(), alpha(Color32::WHITE, 0));
+    mesh.add_triangle(0, 1, 2);
+    mesh.add_triangle(0, 2, 3);
+    painter.add(egui::Shape::mesh(mesh));
+}
+fn apply_ui_style(ctx: &egui::Context, pal: &Palette, glass: bool) {
     let lum = 0.2126 * pal.panel_bg.r() as f32
         + 0.7152 * pal.panel_bg.g() as f32
         + 0.0722 * pal.panel_bg.b() as f32;
     let mut v = if lum > 150.0 { egui::Visuals::light() } else { egui::Visuals::dark() };
-    v.panel_fill = pal.base();
-    v.window_fill = pal.panel_bg;
-    v.faint_bg_color = pal.raised();
-    v.extreme_bg_color = pal.bg;
-    v.code_bg_color = pal.raised();
+    if glass {
+        v.panel_fill = Color32::TRANSPARENT;
+        v.window_fill = alpha(mix(pal.panel_bg, Color32::WHITE, 0.07), 188);
+        v.faint_bg_color = alpha(pal.raised(), 130);
+        v.extreme_bg_color = alpha(pal.bg, 205);
+        v.code_bg_color = alpha(pal.raised(), 150);
+    } else {
+        v.panel_fill = Color32::TRANSPARENT;
+        v.window_fill = pal.panel_bg;
+        v.faint_bg_color = pal.raised();
+        v.extreme_bg_color = pal.bg;
+        v.code_bg_color = pal.raised();
+    }
     v.hyperlink_color = pal.accent;
     v.selection.bg_fill = pal.select_bg;
     v.selection.stroke = egui::Stroke::new(1.0_f32, pal.accent);
-    v.window_rounding = egui::Rounding::same(14.0);
-    v.menu_rounding = egui::Rounding::same(10.0);
-    v.window_stroke = egui::Stroke::new(1.0_f32, pal.border());
-    v.window_shadow = egui::Shadow::NONE;
-    v.popup_shadow = egui::Shadow::NONE;
+    if glass {
+        v.window_rounding = egui::Rounding::same(20.0);
+        v.menu_rounding = egui::Rounding::same(16.0);
+        // glossy bright edge, like light catching the rim of the glass
+        v.window_stroke = egui::Stroke::new(1.0_f32,
+            alpha(mix(pal.border(), Color32::WHITE, 0.60), 190));
+        let soft = egui::Shadow { offset: egui::vec2(0.0, 10.0), blur: 28.0,
+            spread: 0.0, color: alpha(Color32::BLACK, 95) };
+        v.window_shadow = soft;
+        v.popup_shadow = soft;
+    } else {
+        v.window_rounding = egui::Rounding::same(18.0);
+        v.menu_rounding = egui::Rounding::same(14.0);
+        v.window_stroke = egui::Stroke::new(1.0_f32, pal.border());
+        v.window_shadow = egui::Shadow::NONE;
+        v.popup_shadow = egui::Shadow::NONE;
+    }
     v.window_highlight_topmost = false;
-    let r = egui::Rounding::same(8.0);
+    let r = egui::Rounding::same(if glass { 13.0 } else { 11.0 });
     v.widgets.noninteractive.bg_fill = pal.raised();
     v.widgets.noninteractive.weak_bg_fill = pal.raised();
     v.widgets.noninteractive.bg_stroke = egui::Stroke::new(1.0_f32, pal.border());
@@ -91,25 +180,52 @@ fn apply_modern_style(ctx: &egui::Context, pal: &Palette) {
     v.widgets.inactive.bg_stroke = egui::Stroke::new(1.0_f32, pal.border());
     v.widgets.inactive.fg_stroke = egui::Stroke::new(1.0_f32, pal.panel_fg);
     v.widgets.inactive.rounding = r;
-    v.widgets.hovered.bg_fill = pal.hover();
-    v.widgets.hovered.weak_bg_fill = pal.hover();
+    v.widgets.hovered.bg_fill = mix(pal.hover(), pal.accent, 0.14);
+    v.widgets.hovered.weak_bg_fill = mix(pal.hover(), pal.accent, 0.14);
     v.widgets.hovered.bg_stroke = egui::Stroke::new(1.0_f32, mix(pal.border(), pal.accent, 0.45));
     v.widgets.hovered.fg_stroke = egui::Stroke::new(1.0_f32, pal.panel_fg);
     v.widgets.hovered.rounding = r;
-    v.widgets.active.bg_fill = mix(pal.panel_bg, pal.accent, 0.22);
-    v.widgets.active.weak_bg_fill = mix(pal.panel_bg, pal.accent, 0.22);
+    v.widgets.active.bg_fill = mix(pal.panel_bg, pal.accent, 0.34);
+    v.widgets.active.weak_bg_fill = mix(pal.panel_bg, pal.accent, 0.34);
     v.widgets.active.bg_stroke = egui::Stroke::new(1.0_f32, pal.accent);
     v.widgets.active.fg_stroke = egui::Stroke::new(1.0_f32, pal.accent);
     v.widgets.active.rounding = r;
     v.widgets.open = v.widgets.hovered;
+    if glass {
+        // widgets become frosted too, with a glossy hover edge
+        for w in [&mut v.widgets.noninteractive, &mut v.widgets.inactive] {
+            w.bg_fill = alpha(mix(pal.raised(), Color32::WHITE, 0.08), 140);
+            w.weak_bg_fill = alpha(mix(pal.raised(), Color32::WHITE, 0.08), 110);
+            w.bg_stroke = egui::Stroke::new(1.0_f32,
+                alpha(mix(pal.border(), Color32::WHITE, 0.45), 150));
+        }
+        for w in [&mut v.widgets.hovered, &mut v.widgets.open] {
+            w.bg_fill = alpha(mix(pal.hover(), Color32::WHITE, 0.12), 185);
+            w.weak_bg_fill = alpha(mix(pal.hover(), Color32::WHITE, 0.12), 160);
+            w.bg_stroke = egui::Stroke::new(1.0_f32,
+                alpha(mix(pal.accent, Color32::WHITE, 0.45), 210));
+        }
+        v.widgets.active.bg_fill = alpha(mix(pal.panel_bg, pal.accent, 0.30), 195);
+        v.widgets.active.weak_bg_fill = alpha(mix(pal.panel_bg, pal.accent, 0.30), 175);
+    }
     ctx.set_visuals(v);
     ctx.style_mut(|s| {
-        s.spacing.item_spacing = egui::vec2(8.0, 6.0);
-        s.spacing.button_padding = egui::vec2(10.0, 5.0);
+        s.spacing.item_spacing = egui::vec2(10.0, 7.0);
+        s.spacing.button_padding = egui::vec2(13.0, 6.0);
+        s.spacing.scroll.floating = true;
+        s.spacing.scroll.bar_width = 10.0;
+        s.text_styles.insert(egui::TextStyle::Heading,
+            FontId::proportional(21.0));
+        s.text_styles.insert(egui::TextStyle::Body,
+            FontId::proportional(14.0));
+        s.text_styles.insert(egui::TextStyle::Button,
+            FontId::proportional(14.0));
+        s.text_styles.insert(egui::TextStyle::Small,
+            FontId::proportional(12.0));
         s.spacing.window_margin = egui::Margin::same(12.0);
         s.spacing.menu_margin = egui::Margin::symmetric(10.0, 8.0);
         s.spacing.indent = 18.0;
-        s.spacing.interact_size = egui::vec2(40.0, 24.0);
+        s.spacing.interact_size = egui::vec2(44.0, 27.0);
     });
 }
 const COLOUR_KEYS: [&str; 16] = ["bg","fg","gutter_bg","gutter_fg","cursor","select_bg","keyword","string","comment","number","function","tag","attr","accent","panel_bg","panel_fg"];
@@ -131,7 +247,7 @@ impl Palette {
 // ---------- config ----------
 #[derive(Clone)]
 struct Config {
-    theme: String, custom: HashMap<String, String>, font_size: f32, font_file: String,
+    theme: String, ui_style: String, custom: HashMap<String, String>, font_size: f32, font_file: String,
     tab_width: usize, indent_spaces: bool, line_numbers: bool, word_wrap: bool,
     auto_indent: bool, show_output: bool, output_height: f32,
     keys: HashMap<String, String>, run_commands: HashMap<String, String>,
@@ -152,7 +268,7 @@ const ACTIONS: [(&str, &str, &str); 25] = [
 const UPDATE_REPO: &str = "mathurMaster47/LegendType";
 impl Default for Config {
     fn default() -> Self {
-        Config { theme: "Legend Dark".into(), custom: HashMap::new(), font_size: 14.0,
+        Config { theme: "Legend Dark".into(), ui_style: "modern".into(), custom: HashMap::new(), font_size: 14.0,
             font_file: String::new(), tab_width: 4, indent_spaces: true, line_numbers: true,
             word_wrap: false, auto_indent: true, show_output: true, output_height: 170.0,
             keys: ACTIONS.iter().map(|(a,_,d)| (a.to_string(), d.to_string())).collect(),
@@ -173,6 +289,7 @@ impl Config {
                 let (k, v) = (k.trim(), v.trim());
                 match k {
                     "theme" => c.theme = v.into(),
+                    "ui_style" => c.ui_style = if is_glass(v) { "glass".into() } else { "modern".into() },
                     "font_size" => c.font_size = v.parse().unwrap_or(14.0),
                     "font_file" => c.font_file = v.into(),
                     "tab_width" => c.tab_width = v.parse().unwrap_or(4),
@@ -196,8 +313,8 @@ impl Config {
     fn save(&self) {
         let p = config_path();
         if let Some(d) = p.parent() { let _ = std::fs::create_dir_all(d); }
-        let mut s = format!("theme={}\nfont_size={}\nfont_file={}\ntab_width={}\nindent_spaces={}\nline_numbers={}\nword_wrap={}\nauto_indent={}\nshow_output={}\noutput_height={}\n",
-            self.theme, self.font_size, self.font_file, self.tab_width, self.indent_spaces,
+        let mut s = format!("theme={}\nui_style={}\nfont_size={}\nfont_file={}\ntab_width={}\nindent_spaces={}\nline_numbers={}\nword_wrap={}\nauto_indent={}\nshow_output={}\noutput_height={}\n",
+            self.theme, self.ui_style, self.font_size, self.font_file, self.tab_width, self.indent_spaces,
             self.line_numbers, self.word_wrap, self.auto_indent, self.show_output, self.output_height);
         for (k, v) in &self.custom { s += &format!("colour.{k}={v}\n"); }
         for (k, v) in &self.keys { s += &format!("key.{k}={v}\n"); }
@@ -706,7 +823,9 @@ impl eframe::App for App {
             }
         }
         let pal = self.cfg.palette();
-        apply_modern_style(ctx, &pal);
+        let glass = is_glass(&self.cfg.ui_style);
+        apply_ui_style(ctx, &pal, glass);
+        paint_backdrop(ctx, &pal, glass);
 
         // keybindings (skip while capturing a new binding in Settings)
         if self.capturing.is_none() {
@@ -725,9 +844,11 @@ impl eframe::App for App {
         }
 
         // menu bar
-        egui::TopBottomPanel::top("menu").frame(gap_frame(&pal)).show(ctx, |ui| {
-            card_frame(&pal, pal.panel_bg).show(ui, |ui| {
+        egui::TopBottomPanel::top("menu").frame(gap_frame(&pal, is_glass(&self.cfg.ui_style))).show(ctx, |ui| {
+            card_frame(&pal, pal.panel_bg, is_glass(&self.cfg.ui_style)).show(ui, |ui| {
             ui.horizontal(|ui| {
+                ui.label(RichText::new("LEGEND TYPE").color(pal.accent).strong().size(15.0));
+                ui.separator();
                 ui.menu_button("File", |ui| {
                     if ui.button("New tab").clicked() { self.new_doc(); ui.close_menu(); }
                     if ui.button("Open...").clicked() { self.dialog = Dialog::Open; ui.close_menu(); }
@@ -775,7 +896,8 @@ impl eframe::App for App {
                 let titles: Vec<String> = self.docs.iter().map(|d| d.title()).collect();
                 let mut clicked = None; let mut close = None;
                 for (i, title) in titles.iter().enumerate() {
-                    let label = RichText::new(title).color(if i == self.active { pal.accent } else { pal.panel_fg });
+                    let label = RichText::new(title).size(14.5).color(if i == self.active { pal.accent } else { pal.panel_fg });
+                    let label = if i == self.active { label.strong() } else { label };
                     if ui.selectable_label(i == self.active, label).clicked() { clicked = Some(i); }
                     if ui.small_button("x").clicked() { close = Some(i); }
                 }
@@ -790,8 +912,8 @@ impl eframe::App for App {
         });
 
         // status bar
-        egui::TopBottomPanel::bottom("status").frame(gap_frame(&pal)).show(ctx, |ui| {
-            card_frame(&pal, pal.panel_bg).show(ui, |ui| {
+        egui::TopBottomPanel::bottom("status").frame(gap_frame(&pal, is_glass(&self.cfg.ui_style))).show(ctx, |ui| {
+            card_frame(&pal, pal.panel_bg, is_glass(&self.cfg.ui_style)).show(ui, |ui| {
             let doc = &self.docs[self.active];
             ui.horizontal(|ui| {
                 ui.label(RichText::new(format!("Ln {}, Col {}   {}   {}   font {:.0}   {}   v{}",
@@ -810,9 +932,9 @@ impl eframe::App for App {
         if self.cfg.show_output {
             egui::TopBottomPanel::bottom("output")
                 .resizable(true).default_height(self.cfg.output_height)
-                .frame(gap_frame(&pal))
+                .frame(gap_frame(&pal, is_glass(&self.cfg.ui_style)))
                 .show(ctx, |ui| {
-                    card_frame(&pal, pal.panel_bg).show(ui, |ui| {
+                    card_frame(&pal, pal.panel_bg, is_glass(&self.cfg.ui_style)).show(ui, |ui| {
                     ui.horizontal(|ui| {
                         ui.label(RichText::new("Output  (F5 / Ctrl+R run | Shift+F5 stop)").color(pal.panel_fg).size(12.0));
                         if ui.small_button("Clear").clicked() { self.output.clear(); }
@@ -828,8 +950,8 @@ impl eframe::App for App {
         }
 
         // editor
-        egui::CentralPanel::default().frame(gap_frame(&pal)).show(ctx, |ui| {
-            card_frame(&pal, pal.bg).show(ui, |ui| {
+        egui::CentralPanel::default().frame(gap_frame(&pal, is_glass(&self.cfg.ui_style))).show(ctx, |ui| {
+            card_frame(&pal, pal.bg, is_glass(&self.cfg.ui_style)).show(ui, |ui| {
             let size = self.cfg.font_size;
             let lang = self.docs[self.active].lang();
             let wrap = self.cfg.word_wrap;
@@ -1067,6 +1189,16 @@ impl App {
                                 }
                             });
                             ui.end_row();
+                            ui.label("Style");
+                            egui::ComboBox::from_id_salt("ui_style")
+                                .selected_text(ui_style_label(&self.cfg.ui_style)).show_ui(ui, |ui| {
+                                for (value, label) in UI_STYLES {
+                                    if ui.selectable_value(&mut self.cfg.ui_style, value.to_string(), label).changed() {
+                                        changed = true;
+                                    }
+                                }
+                            });
+                            ui.end_row();
                             ui.label("Font size");
                             if ui.add(egui::Slider::new(&mut self.cfg.font_size, 7.0..=40.0).step_by(1.0)).changed() { changed = true; }
                             ui.end_row();
@@ -1189,12 +1321,34 @@ mod tests {
         assert_ne!(pal.raised(), pal.panel_bg);
         assert_ne!(pal.border(), pal.panel_bg);
         let ctx = egui::Context::default();
-        apply_modern_style(&ctx, &pal);
+        apply_ui_style(&ctx, &pal, false);
         let s = ctx.style();
         assert_eq!(s.visuals.window_shadow, egui::Shadow::NONE);
         assert_eq!(s.visuals.popup_shadow, egui::Shadow::NONE);
         assert!(s.visuals.window_rounding.nw >= 10.0);
-        assert_eq!(s.visuals.panel_fill, pal.base());
+        assert_eq!(s.visuals.panel_fill, Color32::TRANSPARENT);
+    }
+    #[test]
+    fn liquid_glass_style_is_translucent_and_optional() {
+        // modern layered stays the default
+        assert_eq!(Config::default().ui_style, "modern");
+        assert!(!is_glass("modern"));
+        assert!(is_glass("glass"));
+        assert_eq!(ui_style_label("glass"), "Liquid glass");
+        let pal = theme_palette("Legend Dark");
+        // glass cards are translucent with bigger rounding; modern opaque
+        let glass_card = card_frame(&pal, pal.panel_bg, true);
+        assert!(glass_card.fill.a() < 255, "glass card must be translucent");
+        assert!(glass_card.rounding.nw > card_frame(&pal, pal.panel_bg, false).rounding.nw);
+        assert_eq!(card_frame(&pal, pal.panel_bg, false).fill.a(), 255);
+        assert_eq!(gap_frame(&pal, true).fill, Color32::TRANSPARENT);
+        assert_eq!(gap_frame(&pal, false).fill, Color32::TRANSPARENT);
+        let ctx = egui::Context::default();
+        apply_ui_style(&ctx, &pal, true);
+        let s = ctx.style();
+        assert!(s.visuals.window_fill.a() < 255, "glass windows translucent");
+        assert!(s.visuals.window_rounding.nw >= 18.0);
+        assert_ne!(s.visuals.window_shadow, egui::Shadow::NONE);
     }
     #[test]
     fn ui_source_is_ascii_no_tofu_glyphs() {

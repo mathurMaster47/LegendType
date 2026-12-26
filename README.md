@@ -12,6 +12,8 @@ to `~/.config/legend-type/config.txt`.
 - F5 / Ctrl+R run with output pane, Shift+F5 stop
 - Find/replace, go to line, toggle comment, duplicate line
 - 6 themes (Legend Dark default) + per-colour customisation
+- Style in Settings -> Editor: Modern layered (default) or Liquid glass
+  (translucent frosted panels, glossy edges)
 - All keybindings rebindable in Settings (Ctrl+S save, Ctrl+X cut, Ctrl+Q quit,
   Ctrl+O open, Ctrl+R run, Ctrl+U update, ...)
 

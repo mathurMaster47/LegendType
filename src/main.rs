@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::mpsc::{channel, Receiver};
 
-const VERSION: &str = "1.0.0";
+const VERSION: &str = "1.0.1";
 
 // ---------- colours / themes ----------
 #[derive(Clone, PartialEq)]
@@ -249,6 +249,25 @@ fn run_argv(path: &Path, overrides: &HashMap<String, String>) -> Result<Vec<Stri
 }
 
 // ---------- syntax highlighting ----------
+
+/// Map galley rows to logical line numbers. A row starts a new logical line
+/// if it is the first row or the previous row ended with a newline; wrapped
+/// continuation rows get no number. Returns (row_index, line_number) pairs.
+/// Painting numbers from the TextEdit galley (instead of a separate Label,
+/// whose height clipped partway inside the ScrollArea) keeps the gutter
+/// aligned with the text all the way down, wrapped or not.
+fn line_number_rows(ends_with_newline: &[bool]) -> Vec<(usize, usize)> {
+    let mut out = Vec::new();
+    let mut line = 1usize;
+    for (i, _) in ends_with_newline.iter().enumerate() {
+        if i == 0 || ends_with_newline[i - 1] {
+            out.push((i, line));
+            line += 1;
+        }
+    }
+    out
+}
+
 fn highlight_job(text: &str, lang: &str, pal: &Palette, size: f32, wrap: f32) -> egui::text::LayoutJob {
     let mut job = egui::text::LayoutJob { wrap: egui::text::TextWrapping { max_width: wrap, ..Default::default() }, ..Default::default() };
     let kw: std::collections::HashSet<&str> = keywords(lang).split_whitespace().collect();
@@ -732,14 +751,20 @@ impl eframe::App for App {
             let avail = ui.available_width();
             egui::ScrollArea::both().auto_shrink([false, false]).show(ui, |ui| {
                 ui.horizontal_top(|ui| {
-                    if self.cfg.line_numbers {
-                        let lines = self.docs[self.active].text.matches('\n').count() + 1;
-                        let gutter: String = (1..=lines).map(|n| n.to_string()).collect::<Vec<_>>().join("\n");
-                        ui.add(egui::Label::new(RichText::new(gutter)
-                            .font(FontId::monospace(size)).color(pal.gutter_fg)
-                            .line_height(Some(size * 1.35))));
-                        ui.separator();
-                    }
+                    // Reserve gutter space; the numbers themselves are painted
+                    // after the TextEdit runs, from its galley rows, so they
+                    // can never stop partway or drift from the text.
+                    let lines = self.docs[self.active].text.matches('\n').count() + 1;
+                    let gutter_w = if self.cfg.line_numbers {
+                        let digits = lines.to_string().len().max(2) as f32;
+                        digits * size * 0.62 + 14.0
+                    } else { 0.0 };
+                    let gutter_rect = if self.cfg.line_numbers {
+                        let (rect, _) = ui.allocate_exact_size(
+                            egui::vec2(gutter_w, lines as f32 * size * 1.35),
+                            egui::Sense::hover());
+                        Some(rect)
+                    } else { None };
                     let pal2 = pal.clone();
                     let mut layouter = |ui: &egui::Ui, text: &str, wrap_width: f32| {
                         let w = if wrap { wrap_width } else { f32::INFINITY };
@@ -749,11 +774,31 @@ impl eframe::App for App {
                     let edit = egui::TextEdit::multiline(&mut doc.text)
                         .font(FontId::monospace(size))
                         .text_color(pal.fg)
-                        .desired_width(if wrap { avail - 70.0 } else { f32::INFINITY })
+                        .desired_width(if wrap { (avail - gutter_w - 16.0).max(80.0) } else { f32::INFINITY })
                         .desired_rows(40)
                         .lock_focus(true)
                         .layouter(&mut layouter);
-                    let resp = ui.add(edit);
+                    let out = edit.show(ui);
+                    if let Some(grect) = gutter_rect {
+                        let painter = ui.painter();
+                        let ends: Vec<bool> = out.galley.rows.iter()
+                            .map(|r| r.ends_with_newline).collect();
+                        for (row_idx, line_no) in line_number_rows(&ends) {
+                            let y = out.galley_pos.y + out.galley.rows[row_idx].rect.top();
+                            painter.text(
+                                egui::pos2(grect.right() - 6.0, y),
+                                egui::Align2::RIGHT_TOP,
+                                line_no.to_string(),
+                                FontId::monospace(size),
+                                pal.gutter_fg);
+                        }
+                        painter.line_segment(
+                            [egui::pos2(grect.right() + 3.0, out.galley_pos.y),
+                             egui::pos2(grect.right() + 3.0,
+                                 out.galley_pos.y + out.galley.rect.height())],
+                            egui::Stroke::new(1.0_f32, pal.gutter_fg));
+                    }
+                    let resp = out.response;
                     if let Some(state) = egui::TextEdit::load_state(ctx, resp.id) {
                         if let Some(range) = state.cursor.char_range() {
                             let upto: String = doc.text.chars().take(range.primary.index).collect();
@@ -1062,6 +1107,23 @@ mod tests {
         let argv = run_argv(Path::new("/tmp/a.py"), &HashMap::new()).unwrap();
         assert_eq!(argv[0], "python3");
         assert!(run_argv(Path::new("/tmp/a.md"), &HashMap::new()).is_err());
+    }
+
+    #[test]
+    fn gutter_rows_cover_all_lines() {
+        // 40 plain lines: every row numbered 1..=40 (the old Label gutter
+        // stopped at 32 in the user's screenshot).
+        let ends: Vec<bool> = (0..40).map(|i| i < 39).collect();
+        let rows = line_number_rows(&ends);
+        assert_eq!(rows.len(), 40);
+        assert_eq!(rows[32], (32, 33));
+        assert_eq!(rows[39], (39, 40));
+        // Wrapped line: rows 0-1 are line 1, row 2 is line 2, row 3 blank line 3.
+        let ends = vec![false, true, true, false];
+        assert_eq!(line_number_rows(&ends), vec![(0, 1), (2, 2), (3, 3)]);
+        // Trailing newline gives a final empty numbered line.
+        let ends = vec![true, false];
+        assert_eq!(line_number_rows(&ends), vec![(0, 1), (1, 2)]);
     }
     #[test]
     fn highlight_sections() {

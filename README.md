@@ -22,3 +22,7 @@ src/main.rs every release.
 
 ## Build
 cargo build --release   # binary: target/release/legend-type
+
+Modern layered look: panels/editor float as rounded cards with gaps and
+subtle borders over a darker base - depth from colour layers only, no
+shadows, no glass. Applies to every theme.

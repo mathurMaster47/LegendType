@@ -1,4 +1,4 @@
-// Legend Type — IDLE-like GUI editor in Rust/egui. Zero AI. Everything configurable in-UI.
+// Legend Type - IDLE-like GUI editor in Rust/egui. Zero AI. Everything configurable in-UI.
 use eframe::egui;
 use egui::{Color32, FontId, Key, Modifiers, RichText, TextFormat};
 use std::collections::HashMap;
@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::mpsc::{channel, Receiver};
 
-const VERSION: &str = "1.0.1";
+const VERSION: &str = "1.0.2";
 
 // ---------- colours / themes ----------
 #[derive(Clone, PartialEq)]
@@ -31,10 +31,87 @@ fn theme_palette(name: &str) -> Palette {
         "Dracula" => Palette { bg: hex("282a36"), fg: hex("f8f8f2"), gutter_bg: hex("21222c"), gutter_fg: hex("6272a4"), cursor: hex("f8f8f2"), select_bg: hex("44475a"), keyword: hex("ff79c6"), string: hex("f1fa8c"), comment: hex("6272a4"), number: hex("bd93f9"), function: hex("50fa7b"), tag: hex("ff79c6"), attr: hex("50fa7b"), accent: hex("bd93f9"), panel_bg: hex("21222c"), panel_fg: hex("f8f8f2") },
         "Solarized Dark" => Palette { bg: hex("002b36"), fg: hex("93a1a1"), gutter_bg: hex("073642"), gutter_fg: hex("586e75"), cursor: hex("93a1a1"), select_bg: hex("073642"), keyword: hex("859900"), string: hex("2aa198"), comment: hex("586e75"), number: hex("d33682"), function: hex("268bd2"), tag: hex("268bd2"), attr: hex("2aa198"), accent: hex("b58900"), panel_bg: hex("073642"), panel_fg: hex("93a1a1") },
         "Legend Light" => Palette { bg: hex("ffffff"), fg: hex("1a1a2e"), gutter_bg: hex("f0f0f5"), gutter_fg: hex("8a8aa3"), cursor: hex("1a1a2e"), select_bg: hex("b3d7ff"), keyword: hex("d73a49"), string: hex("22863a"), comment: hex("6a737d"), number: hex("e36209"), function: hex("6f42c1"), tag: hex("22863a"), attr: hex("6f42c1"), accent: hex("b58900"), panel_bg: hex("f0f0f5"), panel_fg: hex("1a1a2e") },
-        _ => Palette { bg: hex("0b0e14"), fg: hex("e6e6e6"), gutter_bg: hex("0e1220"), gutter_fg: hex("5a6a8a"), cursor: hex("ffd60a"), select_bg: hex("264f78"), keyword: hex("ff7edb"), string: hex("a6e22e"), comment: hex("6272a4"), number: hex("ffb86c"), function: hex("4dd0e1"), tag: hex("ff79c6"), attr: hex("8be9fd"), accent: hex("ffd60a"), panel_bg: hex("10141f"), panel_fg: hex("c9d4e8") },
+        _ => Palette { bg: hex("0d1117"), fg: hex("e6edf3"), gutter_bg: hex("11161f"), gutter_fg: hex("5c6a82"), cursor: hex("ffd60a"), select_bg: hex("264f78"), keyword: hex("ff7edb"), string: hex("a6e22e"), comment: hex("6272a4"), number: hex("ffb86c"), function: hex("4dd0e1"), tag: hex("ff79c6"), attr: hex("8be9fd"), accent: hex("ffd60a"), panel_bg: hex("151b29"), panel_fg: hex("d6deeb") },
     }
 }
 const THEME_NAMES: [&str; 6] = ["Legend Dark", "Midnight", "Matrix", "Dracula", "Solarized Dark", "Legend Light"];
+
+// ---------- modern layered look ----------
+// Floating cards on a darker base: depth from colour layers, subtle
+// borders, gaps and rounded corners only. No shadows, no glass/blur.
+fn mix(a: Color32, b: Color32, t: f32) -> Color32 {
+    let l = |x: u8, y: u8| (x as f32 + (y as f32 - x as f32) * t).round() as u8;
+    Color32::from_rgb(l(a.r(), b.r()), l(a.g(), b.g()), l(a.b(), b.b()))
+}
+impl Palette {
+    /// Backdrop behind the cards (one layer below panel_bg).
+    fn base(&self) -> Color32 { mix(self.panel_bg, Color32::BLACK, 0.38) }
+    /// Raised layer above panel_bg (buttons, inputs, hover).
+    fn raised(&self) -> Color32 { mix(self.panel_bg, self.panel_fg, 0.08) }
+    fn hover(&self) -> Color32 { mix(self.panel_bg, self.panel_fg, 0.15) }
+    fn border(&self) -> Color32 { mix(self.panel_bg, self.panel_fg, 0.20) }
+}
+/// Outer panel frame: base colour + gap so cards float with space around.
+fn gap_frame(pal: &Palette) -> egui::Frame {
+    egui::Frame::none().fill(pal.base()).inner_margin(6.0)
+}
+/// A floating card: layered fill, rounded corners, subtle border, no shadow.
+fn card_frame(pal: &Palette, fill: Color32) -> egui::Frame {
+    egui::Frame::none().fill(fill).rounding(12.0)
+        .stroke(egui::Stroke::new(1.0_f32, pal.border()))
+        .inner_margin(10.0)
+}
+fn apply_modern_style(ctx: &egui::Context, pal: &Palette) {
+    let lum = 0.2126 * pal.panel_bg.r() as f32
+        + 0.7152 * pal.panel_bg.g() as f32
+        + 0.0722 * pal.panel_bg.b() as f32;
+    let mut v = if lum > 150.0 { egui::Visuals::light() } else { egui::Visuals::dark() };
+    v.panel_fill = pal.base();
+    v.window_fill = pal.panel_bg;
+    v.faint_bg_color = pal.raised();
+    v.extreme_bg_color = pal.bg;
+    v.code_bg_color = pal.raised();
+    v.hyperlink_color = pal.accent;
+    v.selection.bg_fill = pal.select_bg;
+    v.selection.stroke = egui::Stroke::new(1.0_f32, pal.accent);
+    v.window_rounding = egui::Rounding::same(14.0);
+    v.menu_rounding = egui::Rounding::same(10.0);
+    v.window_stroke = egui::Stroke::new(1.0_f32, pal.border());
+    v.window_shadow = egui::Shadow::NONE;
+    v.popup_shadow = egui::Shadow::NONE;
+    v.window_highlight_topmost = false;
+    let r = egui::Rounding::same(8.0);
+    v.widgets.noninteractive.bg_fill = pal.raised();
+    v.widgets.noninteractive.weak_bg_fill = pal.raised();
+    v.widgets.noninteractive.bg_stroke = egui::Stroke::new(1.0_f32, pal.border());
+    v.widgets.noninteractive.fg_stroke = egui::Stroke::new(1.0_f32, pal.panel_fg);
+    v.widgets.noninteractive.rounding = r;
+    v.widgets.inactive.bg_fill = pal.raised();
+    v.widgets.inactive.weak_bg_fill = pal.raised();
+    v.widgets.inactive.bg_stroke = egui::Stroke::new(1.0_f32, pal.border());
+    v.widgets.inactive.fg_stroke = egui::Stroke::new(1.0_f32, pal.panel_fg);
+    v.widgets.inactive.rounding = r;
+    v.widgets.hovered.bg_fill = pal.hover();
+    v.widgets.hovered.weak_bg_fill = pal.hover();
+    v.widgets.hovered.bg_stroke = egui::Stroke::new(1.0_f32, mix(pal.border(), pal.accent, 0.45));
+    v.widgets.hovered.fg_stroke = egui::Stroke::new(1.0_f32, pal.panel_fg);
+    v.widgets.hovered.rounding = r;
+    v.widgets.active.bg_fill = mix(pal.panel_bg, pal.accent, 0.22);
+    v.widgets.active.weak_bg_fill = mix(pal.panel_bg, pal.accent, 0.22);
+    v.widgets.active.bg_stroke = egui::Stroke::new(1.0_f32, pal.accent);
+    v.widgets.active.fg_stroke = egui::Stroke::new(1.0_f32, pal.accent);
+    v.widgets.active.rounding = r;
+    v.widgets.open = v.widgets.hovered;
+    ctx.set_visuals(v);
+    ctx.style_mut(|s| {
+        s.spacing.item_spacing = egui::vec2(8.0, 6.0);
+        s.spacing.button_padding = egui::vec2(10.0, 5.0);
+        s.spacing.window_margin = egui::Margin::same(12.0);
+        s.spacing.menu_margin = egui::Margin::symmetric(10.0, 8.0);
+        s.spacing.indent = 18.0;
+        s.spacing.interact_size = egui::vec2(40.0, 24.0);
+    });
+}
 const COLOUR_KEYS: [&str; 16] = ["bg","fg","gutter_bg","gutter_fg","cursor","select_bg","keyword","string","comment","number","function","tag","attr","accent","panel_bg","panel_fg"];
 impl Palette {
     fn get(&self, k: &str) -> Color32 {
@@ -243,7 +320,7 @@ fn run_argv(path: &Path, overrides: &HashMap<String, String>) -> Result<Vec<Stri
             path.file_stem().and_then(|s| s.to_str()).unwrap_or(""))],
         "JSON" => vec!["python3".into(), "-m".into(), "json.tool".into(), f],
         "HTML" => vec!["xdg-open".into(), f],
-        _ => return Err(format!("No runner for {lang} — set one in Settings → Run commands.")),
+        _ => return Err(format!("No runner for {lang} - set one in Settings -> Run commands.")),
     };
     Ok(argv)
 }
@@ -345,7 +422,7 @@ impl Doc {
     fn dirty(&self) -> bool { self.text != self.saved_text }
     fn title(&self) -> String {
         let name = self.path.as_ref().and_then(|p| p.file_name()).and_then(|n| n.to_str()).unwrap_or("Untitled");
-        format!("{}{}", if self.dirty() { "● " } else { "" }, name)
+        format!("{}{}", if self.dirty() { "*  " } else { "" }, name)
     }
     fn lang(&self) -> &'static str { language_for(self.path.as_deref()) }
 }
@@ -353,6 +430,7 @@ impl Doc {
 enum Dialog { None, Open, SaveAs, Settings, Find, Replace, Goto, ConfirmClose(usize), ConfirmQuit }
 struct App {
     cfg: Config, docs: Vec<Doc>, active: usize, dialog: Dialog,
+    editor_focus_pending: bool,
     output: String, child: Option<Child>, out_rx: Option<Receiver<String>>,
     chooser_dir: PathBuf, chooser_name: String,
     find_text: String, replace_text: String, find_msg: String, goto_text: String,
@@ -376,11 +454,16 @@ impl App {
                     egui::FontData::from_owned(bytes).into());
                 fonts.families.entry(egui::FontFamily::Monospace).or_default()
                     .insert(0, "legend-mono".into());
+                // Also as a fallback for proportional UI text, so glyphs the
+                // default UI font lacks do not render as tofu boxes.
+                fonts.families.entry(egui::FontFamily::Proportional).or_default()
+                    .push("legend-mono".into());
                 cc.egui_ctx.set_fonts(fonts);
                 break;
             }
         }
         let mut app = App { cfg, docs: Vec::new(), active: 0, dialog: Dialog::None,
+            editor_focus_pending: true,
             output: String::new(), child: None, out_rx: None,
             chooser_dir: std::env::current_dir().unwrap_or_else(|_| PathBuf::from("/")),
             chooser_name: String::new(), find_text: String::new(), replace_text: String::new(),
@@ -388,7 +471,7 @@ impl App {
             capturing: None, status_msg: String::new(), cursor_line: 1, cursor_col: 1 };
         if files.is_empty() {
             app.docs.push(Doc { path: None,
-                text: "# Legend Type — zero AI, everything configurable (Ctrl+, for Settings)\n# F5 or Ctrl+R runs this file. Ctrl+U updates from GitHub.\n\nprint('legends never die...')\n".into(),
+                text: "# Legend Type - zero AI, everything configurable (Ctrl+, for Settings)\n# F5 or Ctrl+R runs this file. Ctrl+U updates from GitHub.\n\nprint('legends never die...')\n".into(),
                 saved_text: String::new() });
             app.docs[0].saved_text = app.docs[0].text.clone();
         } else {
@@ -400,10 +483,11 @@ impl App {
     fn new_doc(&mut self) {
         self.docs.push(Doc { path: None, text: String::new(), saved_text: String::new() });
         self.active = self.docs.len() - 1;
+        self.editor_focus_pending = true;
     }
     fn open_path(&mut self, path: PathBuf) {
         if let Some(i) = self.docs.iter().position(|d| d.path.as_deref() == Some(path.as_path())) {
-            self.active = i; return;
+            self.active = i; self.editor_focus_pending = true; return;
         }
         match std::fs::read_to_string(&path) {
             Ok(text) => {
@@ -413,6 +497,7 @@ impl App {
                 }
                 self.docs.push(Doc { path: Some(path.clone()), saved_text: text.clone(), text });
                 self.active = self.docs.len() - 1;
+                self.editor_focus_pending = true;
                 let p = path.display().to_string();
                 self.cfg.recent.retain(|r| r != &p);
                 self.cfg.recent.insert(0, p);
@@ -474,7 +559,7 @@ impl App {
                         }
                         self.child = Some(child); self.out_rx = Some(rx);
                     }
-                    Err(e) => self.output += &format!("Failed to start '{}': {e}\nIs it installed? Set a run command in Settings → Run commands.\n", argv[0]),
+                    Err(e) => self.output += &format!("Failed to start '{}': {e}\nIs it installed? Set a run command in Settings -> Run commands.\n", argv[0]),
                 }
             }
         }
@@ -484,7 +569,7 @@ impl App {
     }
     fn update_from_github(&mut self) {
         self.cfg.show_output = true;
-        self.output = format!("Checking {UPDATE_REPO} for updates (you have v{VERSION})…\n");
+        self.output = format!("Checking {UPDATE_REPO} for updates (you have v{VERSION})...\n");
         let (tx, rx) = channel();
         self.out_rx = Some(rx);
         std::thread::spawn(move || {
@@ -503,7 +588,7 @@ impl App {
             if remote == VERSION {
                 send(format!("Already up to date (v{VERSION}).\n")); return;
             }
-            send(format!("Update available: v{VERSION} → v{remote}. Downloading source…\n"));
+            send(format!("Update available: v{VERSION} -> v{remote}. Downloading source...\n"));
             let tmp = std::env::temp_dir().join("legend-type-update");
             let _ = std::fs::remove_dir_all(&tmp);
             let _ = std::fs::create_dir_all(&tmp);
@@ -515,7 +600,7 @@ impl App {
                     format!("cd '{}' && export PATH=\"$HOME/.cargo/bin:$PATH\" && cargo build --release", tmp.display())]),
             ];
             for (label, argv) in steps {
-                send(format!("{label}…\n"));
+                send(format!("{label}...\n"));
                 match Command::new(&argv[0]).args(&argv[1..]).output() {
                     Ok(o) if o.status.success() => {}
                     Ok(o) => { send(format!("{label} failed:\n{}\n", String::from_utf8_lossy(&o.stderr))); return; }
@@ -589,7 +674,7 @@ impl App {
             "zoom_out" => { self.cfg.font_size = (self.cfg.font_size - 1.0).max(7.0); self.cfg.save(); }
             "zoom_reset" => { self.cfg.font_size = 14.0; self.cfg.save(); }
             "settings" => self.dialog = Dialog::Settings,
-            "next_tab" => { if !self.docs.is_empty() { self.active = (self.active + 1) % self.docs.len(); } }
+            "next_tab" => { if !self.docs.is_empty() { self.active = (self.active + 1) % self.docs.len(); self.editor_focus_pending = true; } }
             "output_toggle" => { self.cfg.show_output = !self.cfg.show_output; self.cfg.save(); }
             "update" => self.update_from_github(),
             // cut/copy/paste/select_all: egui TextEdit handles natively with its own
@@ -602,6 +687,7 @@ impl App {
         if idx < self.docs.len() { self.docs.remove(idx); }
         if self.docs.is_empty() { self.new_doc(); }
         self.active = self.active.min(self.docs.len() - 1);
+        self.editor_focus_pending = true;
     }
 }
 
@@ -620,16 +706,7 @@ impl eframe::App for App {
             }
         }
         let pal = self.cfg.palette();
-        let mut visuals = egui::Visuals::dark();
-        visuals.panel_fill = pal.panel_bg;
-        visuals.window_fill = pal.panel_bg;
-        visuals.extreme_bg_color = pal.bg;
-        visuals.selection.bg_fill = pal.select_bg;
-        visuals.selection.stroke.color = pal.accent;
-        visuals.widgets.noninteractive.fg_stroke.color = pal.panel_fg;
-        visuals.widgets.inactive.fg_stroke.color = pal.panel_fg;
-        visuals.widgets.hovered.fg_stroke.color = pal.accent;
-        ctx.set_visuals(visuals);
+        apply_modern_style(ctx, &pal);
 
         // keybindings (skip while capturing a new binding in Settings)
         if self.capturing.is_none() {
@@ -648,11 +725,12 @@ impl eframe::App for App {
         }
 
         // menu bar
-        egui::TopBottomPanel::top("menu").show(ctx, |ui| {
+        egui::TopBottomPanel::top("menu").frame(gap_frame(&pal)).show(ctx, |ui| {
+            card_frame(&pal, pal.panel_bg).show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.menu_button("File", |ui| {
                     if ui.button("New tab").clicked() { self.new_doc(); ui.close_menu(); }
-                    if ui.button("Open…").clicked() { self.dialog = Dialog::Open; ui.close_menu(); }
+                    if ui.button("Open...").clicked() { self.dialog = Dialog::Open; ui.close_menu(); }
                     let recent = self.cfg.recent.clone();
                     if !recent.is_empty() {
                         ui.menu_button("Open recent", |ui| {
@@ -663,17 +741,17 @@ impl eframe::App for App {
                     }
                     ui.separator();
                     if ui.button("Save").clicked() { self.save_active(); ui.close_menu(); }
-                    if ui.button("Save as…").clicked() { self.do_action("save_as", ctx); ui.close_menu(); }
+                    if ui.button("Save as...").clicked() { self.do_action("save_as", ctx); ui.close_menu(); }
                     if ui.button("Close tab").clicked() { self.do_action("close_tab", ctx); ui.close_menu(); }
                     ui.separator();
-                    if ui.button("Settings…").clicked() { self.dialog = Dialog::Settings; ui.close_menu(); }
+                    if ui.button("Settings...").clicked() { self.dialog = Dialog::Settings; ui.close_menu(); }
                     if ui.button("Update from GitHub").clicked() { self.update_from_github(); ui.close_menu(); }
                     if ui.button("Quit").clicked() { self.do_action("quit", ctx); ui.close_menu(); }
                 });
                 ui.menu_button("Edit", |ui| {
-                    if ui.button("Find…").clicked() { self.dialog = Dialog::Find; ui.close_menu(); }
-                    if ui.button("Replace…").clicked() { self.dialog = Dialog::Replace; ui.close_menu(); }
-                    if ui.button("Go to line…").clicked() { self.dialog = Dialog::Goto; ui.close_menu(); }
+                    if ui.button("Find...").clicked() { self.dialog = Dialog::Find; ui.close_menu(); }
+                    if ui.button("Replace...").clicked() { self.dialog = Dialog::Replace; ui.close_menu(); }
+                    if ui.button("Go to line...").clicked() { self.dialog = Dialog::Goto; ui.close_menu(); }
                     if ui.button("Toggle comment").clicked() { self.toggle_comment(); ui.close_menu(); }
                     if ui.button("Duplicate line").clicked() { self.duplicate_line(); ui.close_menu(); }
                 });
@@ -699,19 +777,21 @@ impl eframe::App for App {
                 for (i, title) in titles.iter().enumerate() {
                     let label = RichText::new(title).color(if i == self.active { pal.accent } else { pal.panel_fg });
                     if ui.selectable_label(i == self.active, label).clicked() { clicked = Some(i); }
-                    if ui.small_button("×").clicked() { close = Some(i); }
+                    if ui.small_button("x").clicked() { close = Some(i); }
                 }
                 if ui.small_button("+").clicked() { self.new_doc(); }
-                if let Some(i) = clicked { self.active = i; }
+                if let Some(i) = clicked { self.active = i; self.editor_focus_pending = true; }
                 if let Some(i) = close {
                     if self.docs[i].dirty() { self.dialog = Dialog::ConfirmClose(i); }
                     else { self.close_doc(i); }
                 }
             });
+            });
         });
 
         // status bar
-        egui::TopBottomPanel::bottom("status").show(ctx, |ui| {
+        egui::TopBottomPanel::bottom("status").frame(gap_frame(&pal)).show(ctx, |ui| {
+            card_frame(&pal, pal.panel_bg).show(ui, |ui| {
             let doc = &self.docs[self.active];
             ui.horizontal(|ui| {
                 ui.label(RichText::new(format!("Ln {}, Col {}   {}   {}   font {:.0}   {}   v{}",
@@ -723,15 +803,18 @@ impl eframe::App for App {
                     ui.label(RichText::new(&self.status_msg).color(pal.accent).size(12.0));
                 }
             });
+            });
         });
 
         // output pane
         if self.cfg.show_output {
             egui::TopBottomPanel::bottom("output")
                 .resizable(true).default_height(self.cfg.output_height)
+                .frame(gap_frame(&pal))
                 .show(ctx, |ui| {
+                    card_frame(&pal, pal.panel_bg).show(ui, |ui| {
                     ui.horizontal(|ui| {
-                        ui.label(RichText::new("Output  (F5 / Ctrl+R run · Shift+F5 stop)").color(pal.panel_fg).size(12.0));
+                        ui.label(RichText::new("Output  (F5 / Ctrl+R run | Shift+F5 stop)").color(pal.panel_fg).size(12.0));
                         if ui.small_button("Clear").clicked() { self.output.clear(); }
                         if ui.small_button("Hide").clicked() { self.cfg.show_output = false; self.cfg.save(); }
                     });
@@ -740,11 +823,13 @@ impl eframe::App for App {
                             .font(FontId::monospace(self.cfg.font_size - 1.0)).color(pal.panel_fg))
                             .selectable(true));
                     });
+                    });
                 });
         }
 
         // editor
-        egui::CentralPanel::default().frame(egui::Frame::none().fill(pal.bg)).show(ctx, |ui| {
+        egui::CentralPanel::default().frame(gap_frame(&pal)).show(ctx, |ui| {
+            card_frame(&pal, pal.bg).show(ui, |ui| {
             let size = self.cfg.font_size;
             let lang = self.docs[self.active].lang();
             let wrap = self.cfg.word_wrap;
@@ -772,6 +857,7 @@ impl eframe::App for App {
                     };
                     let doc = &mut self.docs[self.active];
                     let edit = egui::TextEdit::multiline(&mut doc.text)
+                        .frame(false)
                         .font(FontId::monospace(size))
                         .text_color(pal.fg)
                         .desired_width(if wrap { (avail - gutter_w - 16.0).max(80.0) } else { f32::INFINITY })
@@ -806,8 +892,15 @@ impl eframe::App for App {
                             self.cursor_col = upto.rsplit('\n').next().map(|s| s.chars().count()).unwrap_or(0) + 1;
                         }
                     }
-                    resp.request_focus();
+                    // Only grab focus on launch / tab change / open / close.
+                    // Requesting it every frame steals focus back from the
+                    // terminal, AI box, dialogs and every other text field.
+                    if self.editor_focus_pending {
+                        resp.request_focus();
+                        self.editor_focus_pending = false;
+                    }
                 });
+            });
             });
         });
 
@@ -826,7 +919,7 @@ impl App {
                     .open(&mut open).resizable(true).default_size([560.0, 420.0])
                     .show(ctx, |ui| {
                         ui.horizontal(|ui| {
-                            if ui.button("↑ Up").clicked() {
+                            if ui.button("^ Up").clicked() {
                                 if let Some(p) = self.chooser_dir.parent() { self.chooser_dir = p.to_path_buf(); }
                             }
                             if ui.button("Home").clicked() {
@@ -846,7 +939,7 @@ impl App {
                         egui::ScrollArea::vertical().max_height(300.0).show(ui, |ui| {
                             for (is_dir, name, path) in entries {
                                 if name.starts_with('.') && !is_dir { continue; }
-                                let label = if is_dir { format!("📁 {name}") } else { format!("   {name}") };
+                                let label = if is_dir { format!("[dir] {name}") } else { format!("   {name}") };
                                 if ui.selectable_label(false, label).clicked() {
                                     if is_dir { self.chooser_dir = path; }
                                     else if save { self.chooser_name = name; }
@@ -911,7 +1004,7 @@ impl App {
                 if go {
                     if let Ok(n) = self.goto_text.trim().parse::<usize>() {
                         self.cursor_line = n.max(1);
-                        self.status_msg = format!("Line {n} (scroll to it — cursor tracking is approximate)");
+                        self.status_msg = format!("Line {n} (scroll to it - cursor tracking is approximate)");
                     }
                     self.dialog = Dialog::None;
                 }
@@ -953,7 +1046,7 @@ impl App {
     fn settings_window(&mut self, ctx: &egui::Context, pal: &Palette) {
         let mut open = true;
         let mut changed = false;
-        egui::Window::new("Legend Type — Settings").open(&mut open)
+        egui::Window::new("Legend Type - Settings").open(&mut open)
             .resizable(true).default_size([640.0, 560.0]).show(ctx, |ui| {
             ui.horizontal(|ui| {
                 for (i, name) in ["Editor", "Colours", "Keybindings", "Run commands"].iter().enumerate() {
@@ -1043,7 +1136,7 @@ impl App {
                                 ui.label(label);
                                 let current = self.cfg.keys.get(action).cloned().unwrap_or_default();
                                 let text = if self.capturing.as_deref() == Some(action) {
-                                    "press keys…".to_string()
+                                    "press keys...".to_string()
                                 } else { current };
                                 if ui.button(text).clicked() { self.capturing = Some(action.to_string()); }
                                 ui.end_row();
@@ -1088,6 +1181,28 @@ fn main() -> eframe::Result {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn modern_style_no_shadows_layered() {
+        let pal = theme_palette("Legend Dark");
+        // layers are distinct: base below card below raised, border visible
+        assert_ne!(pal.base(), pal.panel_bg);
+        assert_ne!(pal.raised(), pal.panel_bg);
+        assert_ne!(pal.border(), pal.panel_bg);
+        let ctx = egui::Context::default();
+        apply_modern_style(&ctx, &pal);
+        let s = ctx.style();
+        assert_eq!(s.visuals.window_shadow, egui::Shadow::NONE);
+        assert_eq!(s.visuals.popup_shadow, egui::Shadow::NONE);
+        assert!(s.visuals.window_rounding.nw >= 10.0);
+        assert_eq!(s.visuals.panel_fill, pal.base());
+    }
+    #[test]
+    fn ui_source_is_ascii_no_tofu_glyphs() {
+        // UI icons/labels must stay ASCII: the default egui/terminal fonts
+        // lack many symbol glyphs, which showed up as tofu boxes.
+        assert!(include_str!("main.rs").is_ascii(),
+            "non-ASCII glyph in source may render as a tofu box");
+    }
     #[test]
     fn keys_parse() {
         assert!(parse_key("ctrl+s").is_some());
